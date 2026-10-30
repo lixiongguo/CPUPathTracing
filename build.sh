@@ -12,9 +12,38 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-CXX="${CXX:-clang++}"
+if [[ "$(uname -s)" == "Linux" ]]; then
+  CXX="${CXX:-g++}"
+else
+  CXX="${CXX:-clang++}"
+fi
 MODE="${1:-release}"
-REPO_DEPS="../cpp/deps"
+
+# The project is used both as a submodule inside lixiongguo.github.io and as a
+# sibling checkout of it, so probe for the shared dependency folder.
+REPO_DEPS=""
+for candidate in "../cpp/deps" "../lixiongguo.github.io/cpp/deps" "../../lixiongguo.github.io/cpp/deps"; do
+  if [[ -d "$candidate" ]]; then REPO_DEPS="$candidate"; break
+  fi
+done
+if [[ -z "$REPO_DEPS" ]]; then
+  echo "找不到依赖目录 cpp/deps（eigen / glm / imgui / stb）" >&2
+  exit 1
+fi
+
+# GLFW3 for the Linux/WSL GUI: prefer a system install, fall back to the
+# per-user copy under ~/.local/glfw (no sudo required).
+GLFW_CFLAGS=""
+GLFW_LIBS=""
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists glfw3; then
+  GLFW_CFLAGS="$(pkg-config --cflags glfw3)"
+  GLFW_LIBS="$(pkg-config --libs glfw3)"
+elif [[ -d "$HOME/.local/glfw/usr/include/GLFW" ]]; then
+  GLFW_CFLAGS="-I$HOME/.local/glfw/usr/include"
+  GLFW_LIBS="-L$HOME/.local/glfw/usr/lib/x86_64-linux-gnu -Wl,-rpath,$HOME/.local/glfw/usr/lib/x86_64-linux-gnu -lglfw"
+else
+  GLFW_LIBS="-lglfw"
+fi
 
 release_flags=(-std=c++17 -O3 -arch arm64 -mcpu=native)
 debug_flags=(-std=c++17 -O0 -g -arch arm64)
@@ -76,6 +105,43 @@ build_gui() {
     "${common_sources[@]}"
 }
 
+# Cross-platform GUI: GLFW + OpenGL + Dear ImGui (src/debug_gui_glfw.cpp).
+build_gui_linux() {
+  local kind="$1"
+  local outdir="build/${kind}"
+  # ImGui 源码放在仓库外（MyDoc/deps/imgui_full），不进版本库
+  local imgui=""
+  for candidate in "../deps/imgui_full" "$REPO_DEPS/imgui_full" "../../deps/imgui_full"; do
+    if [[ -d "$candidate" ]]; then imgui="$candidate"; break
+    fi
+  done
+  if [[ -z "$imgui" ]]; then
+    echo "找不到 imgui_full（期望 MyDoc/deps/imgui_full）" >&2
+    exit 1
+  fi
+  mkdir -p "$outdir"
+  local flags=()
+  if [[ "$kind" == "debug" ]]; then
+    flags=("${debug_flags[@]}")
+  else
+    flags=("${release_flags[@]}")
+  fi
+  echo "[build] $CXX ${flags[*]} -> ${outdir}/debug_gui (glfw)"
+  "$CXX" "${flags[@]}" \
+    "${includes[@]}" -I "$imgui" -I "$imgui/backends" $GLFW_CFLAGS \
+    -o "${outdir}/debug_gui" \
+    src/debug_gui_glfw.cpp \
+    src/renderer/normal_renderer.cpp src/shape/triangle.cpp src/accelerate/bvh.cpp \
+    src/material/dielectric_material.cpp src/material/microfacet_theory.cpp \
+    src/light/uniform_infinite_light.cpp \
+    "${common_sources[@]}" \
+    "$imgui/imgui.cpp" "$imgui/imgui_draw.cpp" "$imgui/imgui_tables.cpp" \
+    "$imgui/imgui_widgets.cpp" \
+    "$imgui/backends/imgui_impl_glfw.cpp" "$imgui/backends/imgui_impl_opengl3.cpp" \
+    $GLFW_LIBS -lGL -lX11 -ldl -lpthread
+  echo "[build] done: ${outdir}/debug_gui"
+}
+
 check_ppms() {
   python3 - "$1" <<'PY'
 import pathlib, sys
@@ -128,10 +194,10 @@ case "$MODE" in
     (cd build/out && ../release/mis_compare)
     ;;
   gui-build)
-    build_gui release
+    if [[ "$(uname -s)" == "Linux" ]]; then build_gui_linux release; else build_gui release; fi
     ;;
   gui)
-    build_gui release
+    if [[ "$(uname -s)" == "Linux" ]]; then build_gui_linux release; else build_gui release; fi
     echo "[gui] opening debug window"
     ./build/release/debug_gui
     ;;

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
+#include <vector>
+
 #include <glm/glm.hpp>
 
 class Image {
